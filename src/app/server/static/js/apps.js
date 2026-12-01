@@ -351,14 +351,7 @@ function openDetail(appId) {
     syncDetailFavoriteBtn(app.id);
     showManageButtons(!!app.installed);
     if (app.installed) {
-        fetch(API_BASE + '/api/app/' + app.id + '/status').then(r => r.json()).then(d => {
-            if (d.success) {
-                var startBtn = document.getElementById('detailStartBtn');
-                var stopBtn = document.getElementById('detailStopBtn');
-                if (d.running) { if (startBtn) startBtn.style.display = 'none'; if (stopBtn) stopBtn.style.display = ''; }
-                else { if (startBtn) startBtn.style.display = ''; if (stopBtn) stopBtn.style.display = 'none'; }
-            }
-        }).catch(() => {});
+        refreshDetailRunningState(app.id);
     }
 
     var repoBtn = document.getElementById('detailRepoBtn');
@@ -373,9 +366,141 @@ function openDetail(appId) {
         initCarousel(app.screenshots);
     } else { if (scSection) scSection.style.display = 'none'; }
 
-    loadRating(app.id);
+    // ★ v2.11.5：评分改用服务端 /api/apps 下发的聚合值，与列表/服务端口径一致
+    // （旧版 loadRating 单独请求 /api/rating 并转发到单个源，多源场景下只剩 1 人）
+    loadRatingAligned(app);
 }
 window.openDetail = openDetail;
+
+// ★ v2.11.6：详情页「启动/停止」运行态刷新（轮询）
+// 根因：旧的 openDetail 只查一次 /api/app/{id}/status，而装完应用后 Docker
+// 容器往往还要几秒才真正进入 running，此时查到的是 false → 误显示「启动」，
+// 必须返回列表再进详情（隔了几秒）才变成「停止」。
+// 修法：装完/启停后对运行态做轮询重试，直到拿到明确结果或超时。
+var _detailStatusPollTimer = null;
+function refreshDetailRunningState(appId, opts) {
+    opts = opts || {};
+    // 每次调用先清掉上一次的轮询，避免多个 interval 叠加
+    if (_detailStatusPollTimer) { clearInterval(_detailStatusPollTimer); _detailStatusPollTimer = null; }
+
+    var maxTries = opts.maxTries || 16;        // 默认最多 ~24 秒（16 × 1500ms）
+    var intervalMs = opts.intervalMs || 1500;
+    var tries = 0;
+    var stopped = false;
+
+    function stop() {
+        stopped = true;
+        if (_detailStatusPollTimer) { clearInterval(_detailStatusPollTimer); _detailStatusPollTimer = null; }
+    }
+
+    function updateBtn(running) {
+        if (!currentDetailApp || currentDetailApp.id !== appId) return;
+        var startBtn = document.getElementById('detailStartBtn');
+        var stopBtn = document.getElementById('detailStopBtn');
+        if (!startBtn || !stopBtn) return;
+        if (running) { startBtn.style.display = 'none'; stopBtn.style.display = ''; }
+        else { startBtn.style.display = ''; stopBtn.style.display = 'none'; }
+    }
+
+    function probe() {
+        if (stopped) return;
+        // 用户已离开该详情页 → 停止轮询
+        if (!currentDetailApp || currentDetailApp.id !== appId) { stop(); return; }
+
+        fetch(API_BASE + '/api/app/' + encodeURIComponent(appId) + '/status', { cache: 'no-store' })
+            .then(function (r) { return r.json(); })
+            .then(function (d) {
+                if (stopped) return;
+                if (d && d.success && d.running === true) {
+                    updateBtn(true);
+                    stop();                       // 拿到运行态，停止轮询
+                    return;
+                }
+                // running=false：可能是容器还没起来，继续轮询；用尽次数才认作真的停止
+                updateBtn(false);
+                tries++;
+                if (tries >= maxTries) stop();
+            })
+            .catch(function () {
+                if (stopped) return;
+                tries++;                          // 网络失败也计数，避免无限轮询
+                if (tries >= maxTries) stop();
+            });
+    }
+
+    probe();
+    if (!stopped) _detailStatusPollTimer = setInterval(probe, intervalMs);
+}
+window.refreshDetailRunningState = refreshDetailRunningState;
+
+// ★ v2.11.5：评分展示与服务端口径对齐
+// 服务端 APIApps 已按 app_id 从 stats.db 聚合出 rating_avg / rating_count 并下发，
+// 这里直接取 currentDetailApp 上的这两个字段展示，避免单独请求 /api/rating
+// 转发到单源后人数变 1、与服务端后台统计对不上的问题。
+// 仅当列表未带评分字段时才回退到单独查询一次。
+function loadRatingAligned(app) {
+    var stars = document.querySelectorAll('#ratingStars .star');
+    var info = document.getElementById('ratingInfo');
+    var myHint = document.getElementById('myRatingHint');
+    if (!stars.length || !info) return;
+    var appId = app && app.id;
+    if (!appId) return;
+
+    var myRating = (typeof getMyRating === 'function') ? getMyRating(appId) : 0;
+    var avg = Number(app && app.rating_avg) || 0;
+    var count = Number(app && app.rating_count) || 0;
+
+    stars.forEach(function (s) { s.classList.remove('active', 'hover'); });
+
+    if (myHint) {
+        if (myRating > 0) {
+            myHint.textContent = '你已评分：' + myRating + ' 星（点击星星可修改）';
+            myHint.className = 'my-rating-hint show';
+        } else {
+            myHint.className = 'my-rating-hint';
+            myHint.textContent = '';
+        }
+    }
+
+    var shown = myRating > 0 ? myRating : Math.round(avg);
+    stars.forEach(function (s, i) { if (i < shown) s.classList.add('active'); });
+
+    if (count > 0) {
+        info.className = 'rating-info';
+        info.textContent = avg.toFixed(1) + ' 分 · ' + count + ' 人评分';
+        return;
+    }
+
+    // 列表未带评分字段：回退单独查询（兼容旧服务端）
+    info.className = 'rating-info loading';
+    info.textContent = '加载中...';
+    fetch(API_BASE + '/api/rating/' + appId)
+        .then(function (r) { return r.json(); })
+        .then(function (data) {
+            if (data && data.success && data.data) {
+                var a = data.data.rating_avg || 0;
+                var c = data.data.rating_count || 0;
+                if (c > 0) {
+                    info.className = 'rating-info';
+                    info.textContent = a.toFixed(1) + ' 分 · ' + c + ' 人评分';
+                    if (myRating === 0) {
+                        stars.forEach(function (s, i) { if (i < Math.round(a)) s.classList.add('active'); });
+                    }
+                } else {
+                    info.className = 'rating-info';
+                    info.textContent = '暂无评分，点击星星评分';
+                }
+            } else {
+                info.className = 'rating-info';
+                info.textContent = '暂无评分';
+            }
+        })
+        .catch(function () {
+            info.className = 'rating-info error';
+            info.textContent = '加载失败';
+        });
+}
+window.loadRatingAligned = loadRatingAligned;
 
 function backToAppsList() {
     var listView = document.getElementById('appsListView');
@@ -813,8 +938,25 @@ async function doOfficialInstallOrUpdate(appId, isUpdate) {
         showToast(app.name + ' 安装/更新成功', 'success');
         
         app.installed = true; app.installed_version = app.version; app.has_update = false; app._justInstalledAt = Date.now();
+        if (currentDetailApp && currentDetailApp.id === appId) {
+            currentDetailApp.installed = true;
+            currentDetailApp.installed_version = app.version;
+            currentDetailApp.has_update = false;
+        }
         writeAppsCache(allAppsData);
-        
+
+        // ★ v2.11.6：安装成功后立刻刷新当前详情页，让「启动/卸载/配置修复」等
+        // 管理按钮马上出现；并对运行态做轮询，等 Docker 容器真正起来后自动切到
+        // 「停止」，不必先返回列表再重新进入。
+        if (currentDetailApp && currentDetailApp.id === appId) {
+            setTimeout(function () {
+                openDetail(appId);
+                if (typeof refreshDetailRunningState === 'function') {
+                    refreshDetailRunningState(appId, { maxTries: 20, intervalMs: 1500 });
+                }
+            }, 300);
+        }
+
         setTimeout(function() {
             loadInstalledVersions().then(function() {
                 renderFilteredApps();
@@ -831,6 +973,19 @@ async function doOfficialInstallOrUpdate(appId, isUpdate) {
         }
 
         var errMsg = e.message || '';
+
+        // ★ v2.11.5：端口占用兜底识别。飞牛各阶段报错文案不一，前面几层已尽量翻译，
+        // 这里再兜一层：只要错误信息命中端口冲突特征，就给明确中文指引，
+        // 不再把英文 dockerd 原文或纯错误码直接 toast 给用户（那样看起来像「没提示」）。
+        if (typeof isPortConflictError === 'function' && isPortConflictError(errMsg)) {
+            if (typeof closeInstallModal === 'function') closeInstallModal();
+            updateInstallButtonUI(appId, isUpdate ? 'update' : 'idle');
+            var portTip = typeof portConflictMessage === 'function' ? portConflictMessage(errMsg) :
+                '端口被占用导致容器无法启动，请在向导里换成未被使用的端口后重试。';
+            if (typeof setInstallModalResult === 'function') setInstallModalResult(false, portTip);
+            showToast(portTip, 'error');
+            return;
+        }
 
         if (errMsg.startsWith('MISSING_DEP:')) {
             var depName = errMsg.replace('MISSING_DEP:', '');
@@ -902,69 +1057,91 @@ async function manageApp(action, appId) {
     var appName = currentDetailApp ? (currentDetailApp.name || appId) : appId;
 
     if (action === 'uninstall') {
-        if (!confirm('确定要卸载「' + appName + '」吗？\n\n应用的配置数据会保留。')) return;
-        
+        // ★ v2.11.7：卸载 = 飞牛官方 API 优先 + 后端 CLI 兜底。
+        // 官方真实接口（抓包确认）：GET uninstall/info → POST uninstall/start
+        //   body: { appName, customParameters:[{key:'wizard_data_action',value:'keep'|'delete'}], language }
+        // 向导由 runOfficialUninstallFlow 内部按 info 返回的 wizardContent 动态渲染。
+        // 官方失败（或应用仍未消失）时才调后端 /api/app/{id}/uninstall 兜底，
+        // 兜底文案保持中性，不再出现"兼容方式/官方卸载未成功/受阻"等字样。
         if (typeof showInstallModal === 'function') {
             showInstallModal(appId, appName + '（卸载）', '', currentDetailApp ? currentDetailApp.icon : '');
         }
-        
-        try {
-            await runOfficialUninstallFlow(appId, {
-                onProgress: function(p) {
-                    if (typeof updateInstallModalProgress === 'function') {
-                        updateInstallModalProgress({ app_id: appId, msg: p.msg, progress: p.progress, stage: p.stage });
-                    }
-                }
-            });
-            
-            if (typeof setInstallModalResult === 'function') setInstallModalResult(true, '卸载成功');
-            showToast(appName + ' 已卸载', 'success');
-            
+
+        var refreshAfterUninstall = function () {
             if (typeof clearInstalledAppsCache === 'function') clearInstalledAppsCache();
             if (currentDetailApp) { currentDetailApp.installed = false; }
             var appInList = allAppsData.find(function(a) { return a.id === appId; });
             if (appInList) { appInList.installed = false; appInList.has_update = false; }
             if (typeof writeAppsCache === 'function') writeAppsCache(allAppsData);
-            
             renderFilteredApps();
             if (typeof updateHomeQuickCards === 'function') updateHomeQuickCards();
             if (typeof updateSettingsStats === 'function') updateSettingsStats();
-            
+        };
+        var finishOk = function (tip) {
+            if (typeof setInstallModalResult === 'function') setInstallModalResult(true, '卸载成功');
+            showToast(tip, 'success');
+            refreshAfterUninstall();
             setTimeout(function() { if (typeof backToAppsList === 'function') backToAppsList(); }, 800);
+        };
 
-        } catch (e) {
-            console.warn('官方卸载失败，正在调用底层强杀兜底...', e);
-            if (typeof updateInstallModalProgress === 'function') {
-                updateInstallModalProgress({ app_id: appId, msg: '官方卸载受阻，正在执行底层强制清理...', progress: 80, stage: 'install' });
-            }
+        var finalDelete = false;
+        var officialRemoved = false;
+        var officialErr = null;
 
-            try {
-                var resp = await fetch(API_BASE + '/api/app/' + encodeURIComponent(appId) + '/uninstall', { method: 'POST' });
-                var data = await resp.json();
-
-                if (data.success) {
-                    if (typeof setInstallModalResult === 'function') setInstallModalResult(true, '卸载成功');
-                    showToast(appName + ' 已彻底强杀卸载', 'success');
-                    
-                    if (typeof clearInstalledAppsCache === 'function') clearInstalledAppsCache();
-                    if (currentDetailApp) { currentDetailApp.installed = false; }
-                    var appInList = allAppsData.find(function(a) { return a.id === appId; });
-                    if (appInList) { appInList.installed = false; appInList.has_update = false; }
-                    if (typeof writeAppsCache === 'function') writeAppsCache(allAppsData);
-                    
-                    renderFilteredApps();
-                    if (typeof updateHomeQuickCards === 'function') updateHomeQuickCards();
-                    if (typeof updateSettingsStats === 'function') updateSettingsStats();
-                    
-                    setTimeout(function() { if (typeof backToAppsList === 'function') backToAppsList(); }, 800);
+        // 官方向导回调：按 info 返回的 wizardContent 动态渲染，拿到用户选择
+        var wizardCb = function (name, version, wizContent) {
+            return new Promise(function (resolve) {
+                if (typeof showOfficialWizard === 'function') {
+                    showOfficialWizard(name, version || '', wizContent, function (answer) {
+                        if (answer) {
+                            finalDelete = String(answer.wizard_data_action || 'keep') === 'delete';
+                        }
+                        resolve(answer);
+                    }, { titleSuffix: ' - 卸载向导', submitText: '确认卸载' });
                 } else {
-                    if (typeof setInstallModalResult === 'function') setInstallModalResult(false, data.message || '强杀卸载失败');
-                    showToast(data.message || '强杀卸载失败', 'error');
+                    resolve({ wizard_data_action: 'keep' });
                 }
-            } catch (err) {
-                if (typeof setInstallModalResult === 'function') setInstallModalResult(false, '彻底卸载失败: ' + err.message);
-                showToast('彻底卸载失败: ' + err.message, 'error');
+            });
+        };
+
+        if (typeof runOfficialUninstallFlow === 'function') {
+            try {
+                officialRemoved = await runOfficialUninstallFlow(appId, {
+                    onProgress: function (p) {
+                        if (typeof updateInstallModalProgress === 'function') {
+                            updateInstallModalProgress({ app_id: appId, msg: p.msg, progress: p.progress, stage: p.stage || 'install' });
+                        }
+                    },
+                    onWizard: wizardCb
+                });
+            } catch (e) {
+                officialErr = (e && e.message) ? e.message : String(e);
+                if (officialErr === 'USER_CANCELLED') return; // 用户在向导里取消
+                console.warn('[卸载] 官方接口未成功，转入后端卸载流程:', officialErr);
             }
+        }
+
+        if (officialRemoved) {
+            finishOk(appName + (finalDelete ? ' 已卸载（数据已清除）' : ' 已卸载（数据已保留）'));
+            return;
+        }
+
+        // 官方接口失败 / 应用仍未消失 → 后端 CLI 兜底（中性文案）
+        if (typeof updateInstallModalProgress === 'function') {
+            updateInstallModalProgress({ app_id: appId, msg: '正在完成卸载，请稍候...', progress: 82, stage: 'install' });
+        }
+        try {
+            var resp = await fetch(API_BASE + '/api/app/' + encodeURIComponent(appId) + '/uninstall', { method: 'POST' });
+            var data = await resp.json();
+            if (data.success) {
+                finishOk(appName + ' 已卸载');
+            } else {
+                if (typeof setInstallModalResult === 'function') setInstallModalResult(false, data.message || '卸载失败，请到飞牛应用中心手动卸载');
+                showToast(data.message || '卸载失败，请到飞牛应用中心手动卸载', 'error');
+            }
+        } catch (err) {
+            if (typeof setInstallModalResult === 'function') setInstallModalResult(false, '卸载失败: ' + err.message);
+            showToast('卸载失败: ' + err.message, 'error');
         }
         return;
     }
@@ -988,7 +1165,15 @@ async function manageApp(action, appId) {
 
         if (data.success) {
             showToast(data.message || (actionText + '成功'), 'success');
-            setTimeout(function() { if (currentDetailApp && currentDetailApp.id === appId) openDetail(appId); }, 500);
+            setTimeout(function() {
+                if (currentDetailApp && currentDetailApp.id === appId) {
+                    openDetail(appId);
+                    // start/restart 后容器需要几秒才 running；stop 后也要确认真的停了。轮询到底。
+                    if (typeof refreshDetailRunningState === 'function') {
+                        refreshDetailRunningState(appId, { maxTries: 16, intervalMs: 1500 });
+                    }
+                }
+            }, 500);
             if (typeof updateHomeQuickCards === 'function') updateHomeQuickCards();
         } else { showToast(data.message || (actionText + '失败'), 'error'); }
     } catch (e) { showToast(actionText + '失败: ' + e.message, 'error'); }

@@ -68,11 +68,71 @@ async function appCenterFetch(path, options = {}) {
 function acThrowIfError(result) {
     const code = acCode(result);
     if (code && !(result && result.data)) {
-        const err = new Error(acMessage(result) || `app-center code ${code}`);
+        const rawMsg = acMessage(result) || `app-center code ${code}`;
+        // ★ v2.11.5：提交阶段就把端口冲突翻成明确中文，避免只显示错误码/英文原文
+        const err = new Error(isPortConflictError(rawMsg) ? portConflictMessage(rawMsg) : rawMsg);
         err.code = code;
         throw err;
     }
     return result;
+}
+
+// ★ v2.11.5u：业务错误码检查（此前 uninstall 链路完全没做，导致官方卸载
+// 返回 code≠0 却被当成成功继续走，拿不到 taskId 就笼统报"任务未就绪"，
+// 真实错误码/原文被吞掉）。凡是 code 非 0 一律视为失败，并把原文带出来。
+function acBizError(result, fallbackMsg) {
+    const code = acCode(result);
+    if (code && code !== 0) {
+        const raw = acMessage(result) || errCodeMessage(code) || fallbackMsg || `app-center code ${code}`;
+        const err = new Error(raw);
+        err.code = code;
+        return err;
+    }
+    return null;
+}
+
+// ================================================================
+// ★ v2.11.5：端口占用统一识别 + 中文提示。
+// 飞牛 docker 应用端口被占用时，各阶段报错文案不一致：
+//   - install/task 提交阶段：可能只回错误码（16005 等）或英文 dockerd 原文；
+//   - install/status 轮询：st=3 的 message/outputText 含 "port is already allocated"；
+//   - 甚至 st=2「任务完成」但 outputText 里藏着容器启动失败的端口错误（假成功）。
+// 旧版只在 status 失败分支给了一句提示，提交阶段与统一 catch 都没有 →
+// 用户看到英文原文或纯数字错误码，表现为「无法启动且没有任何提示」。
+// 这里统一识别，并在 install 的三个阶段都给出明确、可操作的中文指引。
+// ================================================================
+function isPortConflictError(msg) {
+    const m = String(msg || '').toLowerCase();
+    if (m.indexOf('port is already allocated') !== -1) return true;
+    if (m.indexOf('address already in use') !== -1) return true;
+    if (m.indexOf('bind for') !== -1) return true;
+    if (m.indexOf('failed programming external connectivity') !== -1) return true;
+    if (m.indexOf('driver failed') !== -1) return true;
+    if (m.indexOf('port') !== -1 && (m.indexOf('occup') !== -1 || m.indexOf('conflict') !== -1)) return true;
+    if (m.indexOf('端口') !== -1 && (m.indexOf('占用') !== -1 || m.indexOf('冲突') !== -1)) return true;
+    return false;
+}
+
+function extractPortNumber(msg) {
+    const m = String(msg || '');
+    const patterns = [
+        /port\s+(\d+)\s+is\s+already\s+allocated/i,
+        /bind\s+(?:for\s+)?(?:0\.0\.0\.0|127\.0\.0\.1):(\d+)/i,
+        /address\s+already\s+in\s+use[^0-9]{0,20}(\d+)/i,
+        /端口\s*[:：]?\s*(\d{2,5})/,
+        /[:：]\s*(\d{2,5})\s*(?:端口|port)/i
+    ];
+    for (let i = 0; i < patterns.length; i++) {
+        const hit = m.match(patterns[i]);
+        if (hit && hit[1]) return hit[1];
+    }
+    return '';
+}
+
+function portConflictMessage(msg) {
+    const port = extractPortNumber(msg);
+    const tail = port ? ('（端口 ' + port + '）') : '';
+    return '端口被占用' + tail + '，容器无法启动。请在应用详情点「配置修复」，或重新安装时在向导里把端口改成未被使用的数值后重试。';
 }
 
 // ★ v2.11.2：wizard 字段本地缓存。首次/重装弹向导填写后按 appName 存一份，
@@ -95,6 +155,20 @@ function loadWizardFields(appName) {
     } catch (_) {
         return null;
     }
+}
+// ★ v2.11.4：清除某应用的向导字段缓存。
+// 卸载即代表旧配置（端口、密码等）作废：不清缓存的话，重装时若 install/info
+// 拿不到 wizardInfo，会复用缓存里的旧端口 —— 若端口已被其他服务占用，
+// install/task 会在 dockerd "failed to set up container networking: driver
+// failed programming external connectivity ... port is already allocated"
+// 处失败，这正是"客户端卸载后重装报错、应用中心却能装"的主因之一
+//（应用中心每次都让用户现场填端口，客户端却复用了旧值）。
+function clearWizardFields(appName) {
+    try {
+        const all = JSON.parse(localStorage.getItem(WIZARD_CACHE_KEY) || '{}') || {};
+        delete all[appName];
+        localStorage.setItem(WIZARD_CACHE_KEY, JSON.stringify(all));
+    } catch (_) {}
 }
 
 const ERR_CODE_I18N_MAP = {
@@ -213,40 +287,108 @@ async function resolveInstallVolume(installInfoData, appName, isUpdate) {
 // 处理：先走官方卸载（deleteData:false，@appdata 用户数据保留），卸载完成
 // 后再发起全新安装。
 // ================================================================
+// ★ v2.11.7：按抓包确认的飞牛真实卸载接口重写。
+//   GET  /app-center/v1/uninstall/info?appName=xxx&language=zh-CN  → 卸载向导/依赖检查
+//   POST /app-center/v1/uninstall/start  body:
+//        { appName, customParameters:[{key:'wizard_data_action', value:'keep'|'delete'}], language }
+//   此前凭推测写的 uninstall/task 根本不存在（404），现彻底纠正。
 async function uninstallWithProgress(appName, onProgress) {
     onProgress && onProgress({ msg: "检测到异常安装记录，正在清理（用户数据保留）...", progress: 60, stage: 'install' });
-    const res = await appCenterFetch('uninstall/task', {
-        method: 'POST',
-        body: {
-            appName: appName,
-            systemParameters: { agreedToProtocol: true, deleteData: false }
-        }
-    });
-    const taskId = extractTaskId(res);
-    if (!taskId) throw new Error('无法获取卸载任务 ID');
+    // 安装回滚是静默清理，不弹向导：先取 info，按向导初值（一般 keep）组装参数
+    let custom = [];
+    try {
+        const infoRes = await appCenterFetch('uninstall/info?appName=' + encodeURIComponent(appName) + '&language=zh-CN');
+        const wf = acData(infoRes) && acData(infoRes).wizardInfo;
+        const init = wizardFirstValue(wf);
+        if (init) custom = [{ key: init.key, value: init.value }];
+    } catch (_e) { /* info 取不到就用空参数，仍尝试卸载 */ }
+    const body = { appName: appName, customParameters: custom, language: 'zh-CN' };
+    const res = await appCenterFetch('uninstall/start', { method: 'POST', body: body });
+    const err = acBizError(res, '清理异常安装记录失败');
+    if (err) throw err;
 
-    const deadline = Date.now() + 120 * 1000;
-    while (Date.now() < deadline) {
-        await new Promise(r => setTimeout(r, 1500));
-        const statusRes = await appCenterFetch('uninstall/status', {
-            method: 'POST',
-            body: { taskId: taskId, language: 'zh-CN' }
-        });
-        const statusData = acData(statusRes);
-        const st = statusData.status;
-        if (st === 2) {
-            clearInstalledAppsCache();
-            onProgress && onProgress({ msg: "异常记录清理完成，重新安装中...", progress: 62, stage: 'install' });
-            return true;
-        }
-        if (st === 3) {
-            throw new Error(acMessage(statusRes) || '清理异常安装记录失败');
+    // 确认已从已安装列表消失（最多 60 秒）
+    await waitUntilUninstalled(appName, 60000, onProgress, 60);
+
+    clearInstalledAppsCache();
+    if (typeof clearWizardFields === 'function') clearWizardFields(appName);
+    onProgress && onProgress({ msg: "异常记录清理完成，重新安装中...", progress: 62, stage: 'install' });
+    return true;
+}
+
+// 从 uninstall/info 的 wizardInfo.wizardContent 里取第一个字段的 key + initValue
+function wizardFirstValue(wizardInfo) {
+    if (!wizardInfo || !Array.isArray(wizardInfo.wizardContent)) return null;
+    for (const step of wizardInfo.wizardContent) {
+        const items = (step && Array.isArray(step.items)) ? step.items : [];
+        for (const it of items) {
+            const key = it.field || it.key || it.name;
+            if (!key) continue;
+            let val = it.initValue;
+            if (val === undefined || val === null) {
+                const opts = it.options || [];
+                val = opts.length ? (opts[0].value !== undefined ? opts[0].value : opts[0]) : '';
+            }
+            return { key: key, value: String(val) };
         }
     }
-    throw new Error('清理异常安装记录超时，请到飞牛应用中心手动卸载后重试');
+    return null;
+}
+
+// 轮询 app/installed，直到 appName 不在列表里（卸载完成的确认信号）
+async function waitUntilUninstalled(appName, timeoutMs, onProgress, baseProgress) {
+    const deadline = Date.now() + (timeoutMs || 90000);
+    while (Date.now() < deadline) {
+        await new Promise(r => setTimeout(r, 1500));
+        const apps = await acGetInstalledApps(true);
+        const still = apps.some(a => (a.appName || a.name || a.id) === appName);
+        if (!still) return true;
+    }
+    // 超时不直接判失败：info/start 都成功了，可能只是列表刷新慢。交上层按自身策略处理。
+    return false;
+}
+
+// ================================================================
+// ★ v2.11.4 新增：可重试错误判定 + 自动重试外包装
+// 场景：安装任务在 dockerd 阶段报 "driver failed programming external
+// connectivity / port is already allocated"（端口冲突），或 install/task
+// 报 "wizard required field xxx not found"（向导字段缺失）。这类失败的
+// 共同根因是旧向导配置被复用 —— 处理：清向导缓存 → 官方卸载（@appdata
+// 用户数据保留）→ 重新走完整安装流程（向导会重新弹出，用户可改端口）。
+// ================================================================
+function isRetriableInstallErr(err) {
+    const msg = String((err && err.message) || '').toLowerCase();
+    if (msg.indexOf('wizard required') !== -1) return true;
+    if (msg.indexOf('wizard') !== -1 && msg.indexOf('not found') !== -1) return true;
+    if (msg.indexOf('port is already allocated') !== -1) return true;
+    if (msg.indexOf('address already in use') !== -1) return true;
+    if (msg.indexOf('bind for') !== -1) return true;
+    if (msg.indexOf('networking') !== -1) return true;
+    if (msg.indexOf('driver failed') !== -1) return true;
+    if (msg.indexOf('端口') !== -1 && (msg.indexOf('占用') !== -1 || msg.indexOf('冲突') !== -1)) return true;
+    return false;
 }
 
 async function runOfficialInstallFlow(appId, fpkPath, options = {}) {
+    try {
+        return await _runOfficialInstallOnce(appId, fpkPath, options);
+    } catch (err) {
+        if (options._retried || !isRetriableInstallErr(err)) throw err;
+        console.warn('[install] 端口冲突/向导缺失类失败，清缓存后官方卸载并重试:', err.message);
+        options.onProgress && options.onProgress({
+            msg: '检测到端口冲突或配置异常，正在清理旧记录后重新安装（用户数据保留）...',
+            progress: 55, stage: 'install'
+        });
+        try {
+            await uninstallWithProgress(appId, options.onProgress);
+        } catch (_e) {
+            throw err; // 清理失败：返回原始错误，避免掩盖真实原因
+        }
+        return await _runOfficialInstallOnce(appId, fpkPath, Object.assign({}, options, { _retried: true }));
+    }
+}
+
+async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
     const { onProgress, onWizard, baseProgress = 40, maxProgress = 100, isDocker = false } = options;
     const lang = 'zh-CN';
 
@@ -489,13 +631,25 @@ async function runOfficialInstallFlow(appId, fpkPath, options = {}) {
             const st = statusData.status;
 
             if (st === 2) {
+                // ★ v2.11.5：飞牛偶发「任务完成但容器实际没起来」，outputText 里
+                // 藏着端口冲突等启动失败信息。若命中端口占用，按失败处理并给出明确提示，
+                // 避免显示「安装成功」却无法启动、用户毫无头绪。
+                var doneMsg = acMessage(statusResult) || '';
+                if (isPortConflictError(doneMsg)) {
+                    clearInterval(fakeTimer);
+                    throw new Error(portConflictMessage(doneMsg));
+                }
                 clearInterval(fakeTimer);
                 clearInstalledAppsCache();
                 onProgress({ msg: isUpdate ? "更新成功" : "安装成功", progress: maxProgress, done: true, stage: 'install' });
                 return true;
             } else if (st === 3) {
                 clearInterval(fakeTimer);
-                const fullErr = acMessage(statusResult) || JSON.stringify(statusResult) || '安装失败，请查看系统日志';
+                var fullErr = acMessage(statusResult) || JSON.stringify(statusResult) || '安装失败，请查看系统日志';
+                // ★ v2.11.5：统一端口冲突识别 + 中文指引（提交/轮询/假成功三处口径一致）
+                if (isPortConflictError(fullErr)) {
+                    fullErr = portConflictMessage(fullErr);
+                }
                 throw new Error(fullErr);
             }
 
@@ -512,42 +666,82 @@ async function runOfficialInstallFlow(appId, fpkPath, options = {}) {
     }
 }
 
+// ★ v2.11.7：官方卸载流程（按抓包确认的真实接口）
+//   1) GET uninstall/info  → 拿 hasWizard / wizardContent / constraint；
+//   2) 若有向导：把 wizardContent 交给 onWizard 回调渲染（apps.js 复用 showOfficialWizard），
+//      拿到用户选择；若无向导：用 info 里的初值或空参数；
+//   3) POST uninstall/start，body = { appName, customParameters:[{key,value}], language }；
+//   4) 轮询 app/installed 确认应用消失。
+//   失败时由调用方（apps.js）决定是否走后端 CLI 兜底。
 async function runOfficialUninstallFlow(appId, options = {}) {
-    const { onProgress } = options;
-    const lang = 'zh-CN';
+    const onProgress = options.onProgress;
+    const onWizard = options.onWizard;   // (appName, version, wizardContent) => Promise<obj|null>
 
-    onProgress({ msg: "正在停止应用并准备卸载...", progress: 5, stage: 'install' });
-
-    const res = await appCenterFetch('uninstall/task', {
-        method: 'POST',
-        body: {
-            appName: appId,
-            systemParameters: { agreedToProtocol: true, deleteData: false }
+    let done = false;
+    let smooth = 8;
+    const smoothTimer = setInterval(() => {
+        if (done) return;
+        if (smooth < 88) {
+            smooth += smooth < 40 ? 3 : (smooth < 75 ? 2 : 1);
+            onProgress && onProgress({ msg: "正在卸载应用，请稍候...", progress: smooth, stage: 'install' });
         }
-    });
+    }, 1000);
 
-    const taskId = extractTaskId(res);
-    if (!taskId) throw new Error('无法获取卸载任务 ID');
+    try {
+        onProgress && onProgress({ msg: "正在准备卸载...", progress: 8, stage: 'install' });
 
-    while (true) {
-        await new Promise(r => setTimeout(r, 1500));
-        const statusRes = await appCenterFetch('uninstall/status', {
-            method: 'POST',
-            body: { taskId: taskId, language: lang }
-        });
-
-        const statusData = acData(statusRes);
-        const st = statusData.status;
-
-        if (st === 2) {
-            clearInstalledAppsCache();
-            onProgress({ msg: "卸载成功", progress: 100, done: true, stage: 'install' });
-            return true;
-        } else if (st === 3) {
-            throw new Error(acMessage(statusRes) || '卸载失败');
+        // 1) 取卸载信息（向导配置 + 依赖检查）
+        let wizardInfo = null;
+        try {
+            const infoRes = await appCenterFetch('uninstall/info?appName=' + encodeURIComponent(appId) + '&language=zh-CN');
+            const infoErr = acBizError(infoRes, '获取卸载信息失败');
+            if (infoErr) throw infoErr;
+            const infoData = acData(infoRes) || {};
+            wizardInfo = infoData.wizardInfo || null;
+            // 依赖检查：应用被其它应用依赖时飞牛会拒绝卸载，提前给出准确提示
+            const constraint = infoData.constraint || {};
+            if (constraint.isDependency && constraint.dependentApps && constraint.dependentApps.isDependency) {
+                const deps = constraint.dependentApps.apps || constraint.dependentApps.list || [];
+                const names = deps.map(d => d.name || d.appName || d).filter(Boolean).join('、');
+                throw new Error('该应用被其它应用依赖，无法卸载' + (names ? '：' + names : ''));
+            }
+        } catch (e) {
+            // info 拿不到不致命：仍可按默认参数尝试 start（下面用空/初值参数）
+            console.warn('[卸载] uninstall/info 未取到:', e && e.message);
         }
 
-        let mapped = 5 + ((statusData.progress || 0) / 100) * 95;
-        onProgress({ msg: "正在卸载...", progress: mapped, stage: 'install' });
+        // 2) 收集向导选择
+        let custom = [];
+        const hasWizard = wizardInfo && wizardInfo.hasWizard && Array.isArray(wizardInfo.wizardContent) && wizardInfo.wizardContent.length > 0;
+        if (hasWizard && typeof onWizard === 'function') {
+            const chosen = await onWizard(appId, wizardInfo.version || '', wizardInfo.wizardContent);
+            if (!chosen) {
+                done = true; clearInterval(smoothTimer);
+                throw new Error('USER_CANCELLED');
+            }
+            custom = Object.entries(chosen).map(([k, v]) => ({ key: k, value: String(v) }));
+        } else {
+            const init = wizardFirstValue(wizardInfo);
+            if (init) custom = [init];
+        }
+
+        // 3) 提交卸载（body 严格按抓包格式）
+        const body = { appName: appId, customParameters: custom, language: 'zh-CN' };
+        const startRes = await appCenterFetch('uninstall/start', { method: 'POST', body: body });
+        const startErr = acBizError(startRes, '卸载任务提交失败');
+        if (startErr) throw startErr;
+
+        // 4) 确认卸载完成
+        onProgress && onProgress({ msg: "正在卸载应用，请稍候...", progress: 70, stage: 'install' });
+        const removed = await waitUntilUninstalled(appId, 120000, onProgress, 70);
+        done = true; clearInterval(smoothTimer);
+        clearInstalledAppsCache();
+        if (typeof clearWizardFields === 'function') clearWizardFields(appId);
+        onProgress && onProgress({ msg: "卸载完成", progress: 100, done: true, stage: 'install' });
+        // 列表仍未消失时返回 false，让上层决定是否 CLI 兜底；但不抛错以免误报
+        return removed;
+    } catch (e) {
+        done = true; clearInterval(smoothTimer);
+        throw e;
     }
 }

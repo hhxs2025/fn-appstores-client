@@ -1,7 +1,7 @@
 appname=fn-appstores-client
-version=2.11.2
+version=2.11.7
 display_name=FN软仓
-desc="""<p><b>📖更新概要：<br>1.针对大体积docker应用安装过程中因拉取镜像和构建容器耗时长、无显示而导致用户误以为卡死的情况进行UI显示优化；<br>2.设置-通用：新增日志预览，支持按时段筛选查看；</p><p>📖<strong>核心功能:</strong></p><p><strong>1. 双模式与源管理:</strong> 首创「用户模式」与「极客模式」隔离。极客模式纯净无内置源，支持完全自建源管理。</p><p><strong>2. 极速应用分发:</strong> 详情页、五星评分、README 直达。底层支持断点续传、秒切龟速节点，并配备下载成功校验上报机制，数据精准。</p><p><strong>3. 首页动态看板:</strong> 沉浸式磨砂数据概览 + 智能轮播图 + 公告记录 + 快捷卡片（已安装 / 可更新 / 热度榜 / 新应用）。</p><p><strong>4. 开发者星球:</strong> 3D 星球视图展示所有开发者，支持拖动、缩放、悬停与点击交互。</p><p><strong>5. 设置与反馈中心:</strong> 深色模式、日志导出、版本更新、一键反馈及建源指南。</p><img src="https://gitee.com/hhxs2025/fn-appstores/raw/master/previews/xuanchuantu.webp" width="90%"/>"""
+desc="""<p><b>📖更新概要：</b><br>1.评分身份修复及评分展示对齐:前端 client_id 优先透传，修掉"评分永远只显示 1 个"；修复应用卸载时API优先、CLI兜底逻辑下API优先成摆设问题；<br>2.修复应用卸载向导问题；<br>3.详情页刷新：新增运行态轮询，安装/启停后按钮即时切换，不再需要返回重进。</p><p>📖<strong>核心功能:</strong></p><p><strong>1. 双模式与源管理:</strong> 首创「用户模式」与「极客模式」隔离。极客模式纯净无内置源，支持完全自建源管理。</p><p><strong>2. 极速应用分发:</strong> 详情页、五星评分、README 直达。底层支持断点续传、秒切龟速节点，并配备下载成功校验上报机制，数据精准。</p><p><strong>3. 首页动态看板:</strong> 沉浸式磨砂数据概览 + 智能轮播图 + 公告记录 + 快捷卡片（已安装 / 可更新 / 热度榜 / 新应用）。</p><p><strong>4. 开发者星球:</strong> 3D 星球视图展示所有开发者，支持拖动、缩放、悬停与点击交互。</p><p><strong>5. 设置与反馈中心:</strong> 深色模式、日志导出、版本更新、一键反馈及建源指南。</p><hr><b>欢迎体验FN软仓项目：</b>安装运行FN软仓服务端、提供fnrc.json直链、申请开发者系统子源账号都能自行上架与更新应用。</b><br><b>若你拥有带宽足够的公网，可以运行FN软仓服务端作为分发平台。</b><img src="https://gitee.com/hhxs2025/fn-appstores/raw/master/previews/xuanchuantu.webp" width="90%"/>"""
 platform=all
 source=thirdparty
 maintainer=晦华先生
