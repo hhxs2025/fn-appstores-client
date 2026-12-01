@@ -8,6 +8,7 @@ maintainer=晦华先生
 maintainer_url=https://gitee.com/hhxs2025/fn-appstores
 distributor=晦华先生
 distributor_url=https://f.wps.cn/ksform/w/write/L7KeYADl
+os_max_version=1.2.1000
 ctl_stop=true
 desktop_uidir=ui
 desktop_applaunchname=fn-appstores-client.Application
