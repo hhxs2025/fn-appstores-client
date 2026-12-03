@@ -1,6 +1,4 @@
-// ================================================================
 // FN软仓 - 源管理
-// ================================================================
 
 async function loadSources(force) {
     var container = document.getElementById('sourceList');

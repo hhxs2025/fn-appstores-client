@@ -1,10 +1,4 @@
-// ================================================================
 // FN软仓 - 核心模块
-// ★ v2.11.1 变更：
-//   1. 本地应用缓存有效期 10 分钟 → 24 小时：源站临时不可达时，
-//      页面刷新不再"一片白板"，图标照常显示；
-//   2. 设置页切到"系统"面板时自动加载缓存管理统计。
-// ================================================================
 
 var GATEWAY_PREFIX = '/app/fn-appstores-client';
 var API_BASE = '';
@@ -38,7 +32,6 @@ var HOME_CACHE_TTL = 5 * 60 * 1000;
 
 var CACHE_VERSION = 'v1';
 var CACHE_KEY = 'fnsoft_apps_cache';
-// ★ v2.11.1：应用缓存有效期 24 小时（原 10 分钟）
 var APPS_CACHE_TTL = 24 * 60 * 60 * 1000;
 
 var _loadingApps = false;
@@ -46,9 +39,7 @@ var _loadingSources = false;
 var _loadingHome = false;
 var _installedLoaded = false;
 
-// ================================================================
 // ★ 隐患 2 修复：全局拦截 fetch，精准注入身份，避免影响第三方跨域请求
-// ================================================================
 var _originalFetch = window.fetch;
 window.fetch = function(input, init) {
     var url = typeof input === 'string' ? input : (input.url || '');
@@ -98,30 +89,8 @@ window.fetch = function(input, init) {
     return _originalFetch(input, init);
 };
 
-// ================================================================
 // 图片地址包装（全量强推代理，规避混合内容/局域网/证书问题）
-// ★ v2.11.1：代理后端已落盘缓存图标/预览图 30 天，重复访问直接命中本地
-// ================================================================
-// ================================================================
 // 图片地址统一走本地代理
-// ★ v2.11.2 修复：原来遇到"同源地址"或"/开头相对路径"直接原样返回，
-//   官方源 data/icons 里的图标（http://源站/icons/{id}.PNG）如果恰好和
-//   页面同源，就绕过代理直连 —— 结果是永远不进 icons/ 磁盘缓存，
-//   每次进页面都重新拉一遍，而且断网时一片破图。
-//   现在除 data:/blob:、本应用 /static/ 静态资源和已经包装过的地址外，
-//   图片一律走 /api/proxy-image：落 30 天磁盘缓存 + 浏览器强缓存，
-//   源站/加速线抽风时后端的"直连→加速池→jsDelivr→原址"回退也能生效。
-// ================================================================
-// ================================================================
-// ★ v2.11.2 新增：图片缓存预取
-//
-// 列表一加载就在后台把「所有图标 + 所有预览图/轮播图」批量拉进
-// 本机 icons/ previews/ 磁盘缓存（30 天有效）。这样：
-//   · 服务端（含自托管 data/icons、data/previews）只在首次被请求一次；
-//   · 用户滚动、翻页、点详情时全部命中本地缓存，不再回源；
-//   · 源站临时不可达时，图标照常显示。
-// 节流：整表预取 30 分钟内只触发一次，单应用详情 10 分钟内一次。
-// ================================================================
 function prefetchImages(scope, appId) {
     try {
         var now = Date.now();
@@ -178,9 +147,7 @@ function extractHostJS(url) {
     return m ? m[1].toLowerCase() : '';
 }
 
-// ================================================================
 // Toast
-// ================================================================
 function showToast(msg, type, durationMs, isHtml) {
     var toast = document.getElementById('toast');
     if (!toast) return;
@@ -236,9 +203,7 @@ function getTagsArray(tags) {
     return [];
 }
 
-// ================================================================
 // 缓存读写
-// ================================================================
 function readAppsCache() {
     try {
         var cached = localStorage.getItem(CACHE_KEY);
@@ -248,7 +213,6 @@ function readAppsCache() {
             localStorage.removeItem(CACHE_KEY);
             return null;
         }
-        // ★ v2.11.1：TTL 24 小时，源站临时故障时刷新页面不再白板
         if (Date.now() - data.timestamp > APPS_CACHE_TTL) return null;
         return data.data;
     } catch (e) {
@@ -365,9 +329,7 @@ function clearCache() {
 }
 window.clearCache = clearCache;
 
-// ================================================================
 // 收藏
-// ================================================================
 var FAVORITES_KEY = 'fnsoft_favorites';
 
 function getFavorites() {
@@ -430,9 +392,7 @@ function clearFavorites() {
 }
 window.clearFavorites = clearFavorites;
 
-// ================================================================
 // 设置 Tab 切换 / 搜索
-// ================================================================
 function switchSettingTab(tab) {
     var tabs = document.querySelectorAll('.settings-tab');
     if (tabs) {
@@ -449,7 +409,6 @@ function switchSettingTab(tab) {
     if (tab === 'favorites' && typeof window.renderFavorites === 'function') {
         setTimeout(function() { window.renderFavorites(); }, 20);
     }
-    // ★ v2.11.1：切到"系统"面板时刷新缓存管理统计
     if (tab === 'system') {
         if (typeof loadCacheStats === 'function') setTimeout(loadCacheStats, 20);
         if (typeof loadAccelPool === 'function') setTimeout(loadAccelPool, 30);
@@ -491,9 +450,7 @@ function updateSettingsStats() {
 }
 window.updateSettingsStats = updateSettingsStats;
 
-// ================================================================
 // 评分与身份标识
-// ================================================================
 var MY_RATINGS_KEY = 'fnsoft_my_ratings';
 
 function getMyRatings() {
@@ -645,9 +602,7 @@ function initRatingWidget() {
 }
 window.initRatingWidget = initRatingWidget;
 
-// ================================================================
 // 系统消息推送处理
-// ================================================================
 
 var _currentForceUpdateData = null;
 

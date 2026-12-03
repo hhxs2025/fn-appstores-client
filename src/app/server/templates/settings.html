@@ -94,6 +94,24 @@
     .log-modal-body { flex: 1; overflow: auto; margin: 0; padding: 14px 18px; font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: 12px; line-height: 1.65; color: var(--text-primary); white-space: pre-wrap; word-break: break-all; background: var(--bg-secondary, transparent); }
     .log-modal-empty { color: var(--text-secondary); text-align: center; padding: 40px 0; }
 
+    /* 客户端更新弹窗 */
+    .update-modal-mask { position: fixed; inset: 0; background: rgba(0,0,0,.55); z-index: 3100; display: none; align-items: center; justify-content: center; padding: 20px; }
+    .update-modal-mask.active { display: flex; }
+    .update-modal { width: min(520px, 100%); max-height: 86vh; display: flex; flex-direction: column; background: var(--card-bg); border: 1px solid var(--border); border-radius: 10px; overflow: hidden; }
+    .update-modal-head { display: flex; align-items: center; justify-content: space-between; padding: 14px 18px; border-bottom: 1px solid var(--border); }
+    .update-modal-title { font-size: 15px; font-weight: 600; color: var(--text-primary); }
+    .update-modal-close { background: transparent; border: none; font-size: 20px; line-height: 1; color: var(--text-secondary); cursor: pointer; padding: 2px 8px; }
+    .update-modal-close:hover { color: var(--text-primary); }
+    .update-modal-body { padding: 16px 18px; overflow: auto; font-size: 13px; color: var(--text-secondary); line-height: 1.7; }
+    .update-modal-version { font-size: 18px; font-weight: 600; color: var(--text-primary); margin-bottom: 10px; }
+    .update-modal-label { font-size: 12px; color: var(--text-muted); margin-bottom: 6px; }
+    .update-modal-notes { background: var(--bg-secondary, transparent); border: 1px solid var(--border); border-radius: 6px; padding: 10px 12px; font-size: 12px; color: var(--text-primary); white-space: pre-wrap; word-break: break-word; max-height: 36vh; overflow: auto; }
+    .update-modal-foot { display: flex; justify-content: flex-end; gap: 8px; padding: 12px 18px; border-top: 1px solid var(--border); }
+    .update-modal-btn { padding: 6px 16px; font-size: 12px; border: 1px solid var(--border); background: transparent; color: var(--text-secondary); border-radius: 4px; cursor: pointer; }
+    .update-modal-btn:hover { background: var(--hover-bg); color: var(--text-primary); }
+    .update-modal-btn.primary { background: #2563ea; border-color: #2563ea; color: #fff; }
+    .update-modal-btn.primary:hover { opacity: .9; }
+
     .settings-card .row.follow-hint {
         padding-top: 2px;
         padding-bottom: 6px;
@@ -437,7 +455,7 @@
                 </div>
             </div>
 
-            <!--pnid:AvJh7RSbjToF9ctrwJWlgc--><!-- ★ v2.11.2 新增：加速线路（诊断 + 手动重拉） -->
+            <!--pnid:AvJh7RSbjToF9ctrwJWlgc--><!-- 加速线路 -->
             <div data-page-node-id="gEXoeoCGv9YZ4Sag7D7AsP" class="settings-card">
                 <div data-page-node-id="jnctzTLO2T34gbB4kJ50x9" class="title"><!--pnid:zhZzLcTznx4dSp6CRntfUx-->加速线路</div>
                 <div data-page-node-id="haDO59U4fzEKrvJWM3aQQh" class="row">
@@ -516,6 +534,25 @@
         </div>
         <div class="log-modal-meta" id="logPreviewMeta">提示：时段筛选仅用于预览；如需导出，请关闭本窗口后点击设置页的「导出日志」（始终导出全部）。</div>
         <pre class="log-modal-body" id="logPreviewBody"></pre>
+    </div>
+</div>
+
+<!-- 客户端更新弹窗 -->
+<div class="update-modal-mask" id="updateModal" onclick="if(event.target===this)closeUpdateModal()">
+    <div class="update-modal">
+        <div class="update-modal-head">
+            <span class="update-modal-title">发现新版本</span>
+            <button class="update-modal-close" onclick="closeUpdateModal()" aria-label="关闭">×</button>
+        </div>
+        <div class="update-modal-body">
+            <div class="update-modal-version" id="updateModalVersion"></div>
+            <div class="update-modal-label">更新内容</div>
+            <div class="update-modal-notes" id="updateModalNotes">暂无更新说明</div>
+        </div>
+        <div class="update-modal-foot">
+            <button class="update-modal-btn" onclick="closeUpdateModal()">稍后再说</button>
+            <button class="update-modal-btn primary" id="updateModalDownloadBtn" onclick="confirmUpdateDownload()">下载新版</button>
+        </div>
     </div>
 </div>
 {{end}}

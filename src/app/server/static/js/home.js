@@ -1,6 +1,4 @@
-// ================================================================
 // FN软仓 - 首页 + 公告 + 快捷卡片
-// ================================================================
 
 var READ_NOTICES_KEY = 'fnsoft_read_notices';
 
@@ -119,9 +117,7 @@ async function loadHome(force) {
     }
 }
 
-// ================================================================
 // ★ 轮播图数据解析：兼容三种格式
-// ================================================================
 function parseCarouselItem(item) {
     if (item && typeof item === 'object') {
         return {
@@ -244,9 +240,7 @@ function openHomeCarouselImage(index) {
     }
 }
 
-// ================================================================
 // ★ 自动轮播控制（加固版）
-// ================================================================
 function startHomeCarouselAuto() {
     stopHomeCarouselAuto();
     if (homeSlideCount <= 1) {
@@ -278,9 +272,7 @@ document.addEventListener('visibilitychange', function () {
     }
 });
 
-// ================================================================
 // 公告渲染
-// ================================================================
 function renderNoticeRecords(data) {
     var container = document.getElementById('homeNoticeContent');
     if (!container) return;

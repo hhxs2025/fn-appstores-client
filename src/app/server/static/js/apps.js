@@ -1,6 +1,4 @@
-// ================================================================
 // FN软仓 - 应用列表 / 详情 / 安装 (完整无删减版)
-// ================================================================
 
 function filterByTag(tag) {
     currentTag = tag;
@@ -172,8 +170,6 @@ function renderFilteredApps() {
     var countEl = document.getElementById('appCount');
     if (countEl) countEl.textContent = filtered.length;
     if (typeof updateSettingsStats === 'function') updateSettingsStats();
-    // ★ v2.11.2：列表一出来就在后台把全部图标 + 预览图预热进本地缓存
-    // （内部 30 分钟节流，重复渲染不会重复请求）
     if (typeof prefetchImages === 'function') prefetchImages('all');
 }
 
@@ -276,7 +272,6 @@ function openDetail(appId) {
         showToast('应用数据不存在，请刷新重试', 'error');
         return;
     }
-    // ★ v2.11.2：打开详情时把该应用的图标 + 预览图补进本地缓存（10 分钟节流）
     if (typeof prefetchImages === 'function') prefetchImages('app', appId);
 
     var appsTab = document.getElementById('tabApps');
@@ -366,17 +361,10 @@ function openDetail(appId) {
         initCarousel(app.screenshots);
     } else { if (scSection) scSection.style.display = 'none'; }
 
-    // ★ v2.11.5：评分改用服务端 /api/apps 下发的聚合值，与列表/服务端口径一致
-    // （旧版 loadRating 单独请求 /api/rating 并转发到单个源，多源场景下只剩 1 人）
     loadRatingAligned(app);
 }
 window.openDetail = openDetail;
 
-// ★ v2.11.6：详情页「启动/停止」运行态刷新（轮询）
-// 根因：旧的 openDetail 只查一次 /api/app/{id}/status，而装完应用后 Docker
-// 容器往往还要几秒才真正进入 running，此时查到的是 false → 误显示「启动」，
-// 必须返回列表再进详情（隔了几秒）才变成「停止」。
-// 修法：装完/启停后对运行态做轮询重试，直到拿到明确结果或超时。
 var _detailStatusPollTimer = null;
 function refreshDetailRunningState(appId, opts) {
     opts = opts || {};
@@ -433,11 +421,6 @@ function refreshDetailRunningState(appId, opts) {
 }
 window.refreshDetailRunningState = refreshDetailRunningState;
 
-// ★ v2.11.5：评分展示与服务端口径对齐
-// 服务端 APIApps 已按 app_id 从 stats.db 聚合出 rating_avg / rating_count 并下发，
-// 这里直接取 currentDetailApp 上的这两个字段展示，避免单独请求 /api/rating
-// 转发到单源后人数变 1、与服务端后台统计对不上的问题。
-// 仅当列表未带评分字段时才回退到单独查询一次。
 function loadRatingAligned(app) {
     var stars = document.querySelectorAll('#ratingStars .star');
     var info = document.getElementById('ratingInfo');
@@ -750,12 +733,7 @@ function updateLastRefreshTime() {
     if (el) el.textContent = '上次刷新: ' + new Date().toLocaleTimeString();
 }
 
-// ================================================================
 // ★ 核心改动：右上角刷新，强刷并防断网清空
-// ★ v2.11.1：不再在请求前清空本地缓存！2.11.0 先 clearAppsCache() 再请求，
-// 一旦刷新失败/源站临时不可达，localStorage 缓存已被清空，页面一刷新就
-// "一片白板"。现在改为拿到新数据成功后才清旧缓存再写入。
-// ================================================================
 async function refreshApps() {
     var btn = document.getElementById('refreshBtn');
     var badge = document.getElementById('statusBadge');
@@ -781,7 +759,6 @@ async function refreshApps() {
             }
 
             allAppsData = data.data;
-            // ★ v2.11.1：拿到新数据后才清旧缓存（公告/推送等一并清），随后写入新缓存
             if (typeof clearAppsCache === 'function') {
                 clearAppsCache();
             }
@@ -945,9 +922,6 @@ async function doOfficialInstallOrUpdate(appId, isUpdate) {
         }
         writeAppsCache(allAppsData);
 
-        // ★ v2.11.6：安装成功后立刻刷新当前详情页，让「启动/卸载/配置修复」等
-        // 管理按钮马上出现；并对运行态做轮询，等 Docker 容器真正起来后自动切到
-        // 「停止」，不必先返回列表再重新进入。
         if (currentDetailApp && currentDetailApp.id === appId) {
             setTimeout(function () {
                 openDetail(appId);
@@ -974,9 +948,6 @@ async function doOfficialInstallOrUpdate(appId, isUpdate) {
 
         var errMsg = e.message || '';
 
-        // ★ v2.11.5：端口占用兜底识别。飞牛各阶段报错文案不一，前面几层已尽量翻译，
-        // 这里再兜一层：只要错误信息命中端口冲突特征，就给明确中文指引，
-        // 不再把英文 dockerd 原文或纯错误码直接 toast 给用户（那样看起来像「没提示」）。
         if (typeof isPortConflictError === 'function' && isPortConflictError(errMsg)) {
             if (typeof closeInstallModal === 'function') closeInstallModal();
             updateInstallButtonUI(appId, isUpdate ? 'update' : 'idle');
@@ -1057,12 +1028,6 @@ async function manageApp(action, appId) {
     var appName = currentDetailApp ? (currentDetailApp.name || appId) : appId;
 
     if (action === 'uninstall') {
-        // ★ v2.11.7：卸载 = 飞牛官方 API 优先 + 后端 CLI 兜底。
-        // 官方真实接口（抓包确认）：GET uninstall/info → POST uninstall/start
-        //   body: { appName, customParameters:[{key:'wizard_data_action',value:'keep'|'delete'}], language }
-        // 向导由 runOfficialUninstallFlow 内部按 info 返回的 wizardContent 动态渲染。
-        // 官方失败（或应用仍未消失）时才调后端 /api/app/{id}/uninstall 兜底，
-        // 兜底文案保持中性，不再出现"兼容方式/官方卸载未成功/受阻"等字样。
         if (typeof showInstallModal === 'function') {
             showInstallModal(appId, appName + '（卸载）', '', currentDetailApp ? currentDetailApp.icon : '');
         }

@@ -1,12 +1,6 @@
-// ================================================================
 // FN软仓 - 向导 + 手动安装 + 依赖缺失引导
-// ★ v2.11.1：依赖缺失引导改为跳转"飞牛应用中心"，
-//   不再调用 openAppSetting（那会打开"系统设置"）。
-// ================================================================
 
-// ================================================================
 // 官方 API 向导弹窗（异步返回配置）
-// ================================================================
 var _officialWizardResolve = null;
 
 function showOfficialWizard(appName, version, items, resolve, options) {
@@ -110,14 +104,6 @@ function closeOfficialWizard() {
     }
 }
 
-// ================================================================
-// ★ v2.11.6：卸载确认向导（复用同一个 wizardModal，不改 HTML）
-//   卸载前让用户明确选择「保留数据 / 删除数据」，resolve({ wizard_data_action, deleteData })。
-//   注意：飞牛官方只有 appcenter-cli uninstall（无 uninstall/task HTTP 接口），
-//   后端卸载接口按 @appdata 规则保留用户数据；这里的选择主要用于结果提示文案
-//   与未来的数据清理扩展，不再声称"影响官方卸载是否成功"。
-//   没有卸载向导项的应用也能用：默认给出"保留数据"，让用户明确确认。
-// ================================================================
 function showUninstallWizard(appName, resolve) {
     var modal = document.getElementById('wizardModal');
     if (!modal) { resolve(null); return; }
@@ -159,17 +145,7 @@ function showUninstallWizard(appName, resolve) {
     modal.classList.add('active');
 }
 
-// ================================================================
 // 手动安装（上传本地 FPK）
-// ★ v2.11.4：改为「上传只保存 → 前端走飞牛官方 API 安装」。
-//   旧实现把文件传给后端 /api/install-local 由 CLI 暴力安装
-//   （stop→uninstall→install，无向导参数），是全应用唯一不走官方
-//   API 的安装路径，且粗暴流程正是重装失败/配置丢失的来源。
-//   现在：上传 ?save_only=1 仅落盘并返回路径，随后直接调用
-//   runOfficialInstallFlow（解析/向导/安装更新判定/幽灵记录清理
-//   与商店安装完全一致）。官方链路失败时提供"底层兜底安装"按钮，
-//   手动触发旧的 CLI 流程作为最后手段。
-// ================================================================
 function showManualInstall() {
     var modal = document.getElementById('manualInstallModal');
     if (!modal) return;
@@ -412,9 +388,7 @@ function manualSecondaryAction() {
     closeManualInstall();
 }
 
-// ================================================================
 // 依赖缺失引导
-// ================================================================
 var _missingDepName = '';
 
 function showMissingDepModal(depName) {
@@ -430,16 +404,6 @@ function closeMissingDepModal() {
     if (modal) modal.classList.remove('active');
 }
 
-// ================================================================
-// ★ v2.11.1：跳转"飞牛应用中心"安装依赖
-// 2.11.0 旧实现调用 trimSdk.openAppSetting()，那打开的是"系统设置"，
-// 用户根本找不到装依赖的地方。
-// 现按优先级依次尝试：
-//   1. trimSdk.openApp('app-center')（若 SDK 提供该方法）
-//   2. trimSdk.openAppCenter()（若 SDK 提供该方法）
-//   3. 新标签页打开 /app-center/（应用中心前端路由，与其 API 命名空间一致）
-//   4. 兜底：新标签页打开飞牛桌面首页，提示用户点"应用中心"
-// ================================================================
 async function openMissingDepInAppCenter() {
     var depName = _missingDepName;
     closeMissingDepModal();

@@ -1,10 +1,8 @@
-// ================================================================
-// FN软仓 - 设置（客户端自更新 + 应用收藏 + 加速池刷新 + 问题反馈）
-// ================================================================
+// FN软仓 - 设置（客户端更新 + 应用收藏 + 加速池刷新 + 问题反馈）
 
-// ================================================================
-// 客户端自更新
-// ================================================================
+// 客户端更新：检查 → 弹窗展示更新内容 → 下载 FPK → 应用中心手动安装
+var _latestUpdate = null;
+
 async function checkClientUpdate() {
     var btn = document.getElementById('checkUpdateBtn');
     var status = document.getElementById('updateStatus');
@@ -16,55 +14,74 @@ async function checkClientUpdate() {
         var resp = await fetch(API_BASE + '/api/check-update');
         var data = await resp.json();
         if (data.has_update) {
-            var downloadedVer = localStorage.getItem('fnsoft_downloaded_version');
-            if (downloadedVer && downloadedVer === data.version) {
-                if (confirm('已下载 v' + data.version + '，是否重新下载？（如果文件已删除请点"确定"）')) {
-                    localStorage.removeItem('fnsoft_downloaded_version');
-                    downloadAndInstall(data);
-                } else {
-                    btn.disabled = false;
-                    btn.textContent = '检查更新';
-                    status.textContent = '';
-                    btn.onclick = function () {checkClientUpdate();};
-                }
-                return;
-            }
-            downloadAndInstall(data);
+            _latestUpdate = data;
+            status.textContent = '发现新版本 ' + data.version;
+            btn.disabled = false;
+            btn.textContent = '查看更新';
+            btn.onclick = function () {openUpdateModal(data);};
         } else {
             status.textContent = '已是最新版本 (' + data.version + ')';
             btn.textContent = '已是最新';
             btn.disabled = true;
+            btn.onclick = function () {checkClientUpdate();};
         }
     } catch (e) {
         status.textContent = '检查失败: ' + e.message;
         btn.textContent = '重试';
         btn.disabled = false;
+        btn.onclick = function () {checkClientUpdate();};
     }
 }
 window.checkClientUpdate = checkClientUpdate;
 
-function downloadAndInstall(data) {
-    var btn = document.getElementById('checkUpdateBtn');
-    var status = document.getElementById('updateStatus');
-    if (!btn || !status) return;
-    status.textContent = '发现新版本 ' + data.version + '，开始下载...';
-    btn.textContent = '下载中...';
-    btn.disabled = true;
+function updateNotesToText(html) {
+    return String(html || '')
+        .replace(/<br\s*\/?>/gi, '\n')
+        .replace(/<\/p>/gi, '\n')
+        .replace(/<[^>]+>/g, '')
+        .replace(/&nbsp;/g, ' ')
+        .trim();
+}
+
+function openUpdateModal(data) {
+    var modal = document.getElementById('updateModal');
+    if (!modal) return;
+    var versionEl = document.getElementById('updateModalVersion');
+    var notesEl = document.getElementById('updateModalNotes');
+    if (versionEl) versionEl.textContent = 'v' + (data.version || '');
+    // 优先显示独立的 changelog；服务端尚未提供时回退到后端生成的 release_notes
+    var notes = data.changelog || data.release_notes;
+    if (notesEl) notesEl.textContent = updateNotesToText(notes) || '暂无更新说明';
+    modal.classList.add('active');
+}
+window.openUpdateModal = openUpdateModal;
+
+function closeUpdateModal() {
+    var modal = document.getElementById('updateModal');
+    if (modal) modal.classList.remove('active');
+}
+window.closeUpdateModal = closeUpdateModal;
+
+function confirmUpdateDownload() {
+    var data = _latestUpdate;
+    if (!data || !data.download_url) return;
     var a = document.createElement('a');
     a.href = data.download_url;
     a.download = 'fn-appstores-client-' + data.version + '.fpk';
     document.body.appendChild(a);
     a.click();
     document.body.removeChild(a);
-    status.textContent = 'v' + data.version + ' 已下载！请到应用中心手动安装。';
-    btn.textContent = '重新下载';
-    btn.disabled = false;
-    btn.onclick = function () {reDownload();};
+    closeUpdateModal();
+    var status = document.getElementById('updateStatus');
+    var btn = document.getElementById('checkUpdateBtn');
+    if (status) {
+        status.textContent = 'v' + data.version + ' 已下载，请到应用中心手动安装';
+        status.style.color = 'var(--blue)';
+    }
+    if (btn) btn.textContent = '重新下载';
     localStorage.setItem('fnsoft_downloaded_version', data.version);
-    setTimeout(function () {
-        alert('FPK 已下载完成！\n\n请前往：飞牛应用中心 → 手动安装 → 上传 FPK 文件');
-    }, 500);
 }
+window.confirmUpdateDownload = confirmUpdateDownload;
 
 function reDownload() {
     localStorage.removeItem('fnsoft_downloaded_version');
@@ -82,25 +99,22 @@ window.reDownload = reDownload;
 
 function checkAndShowDownloaded() {
     var downloadedVer = localStorage.getItem('fnsoft_downloaded_version');
-    if (downloadedVer) {
-        var status = document.getElementById('updateStatus');
-        var btn = document.getElementById('checkUpdateBtn');
-        if (status) {
-            status.textContent = 'v' + downloadedVer + ' 已下载，请到应用中心手动安装，或点击重新下载';
-            status.style.color = 'var(--blue)';
-        }
-        if (btn) {
-            btn.textContent = '重新下载';
-            btn.disabled = false;
-            btn.onclick = function () {reDownload();};
-        }
+    if (!downloadedVer) return;
+    var status = document.getElementById('updateStatus');
+    var btn = document.getElementById('checkUpdateBtn');
+    if (status) {
+        status.textContent = 'v' + downloadedVer + ' 已下载，请到应用中心手动安装，或点击重新下载';
+        status.style.color = 'var(--blue)';
+    }
+    if (btn) {
+        btn.textContent = '重新下载';
+        btn.disabled = false;
+        btn.onclick = function () {reDownload();};
     }
 }
 window.checkAndShowDownloaded = checkAndShowDownloaded;
 
-// ================================================================
 // 应用收藏 - 设置页列表渲染
-// ================================================================
 function renderFavorites() {
     try {
         var container = document.getElementById('favoritesList');
@@ -220,12 +234,6 @@ function clearAllFavorites() {
 }
 window.clearAllFavorites = clearAllFavorites;
 
-// ================================================================
-// 加速线路（★ v2.11.2：只读展示 + 手动重拉）
-//
-// 顺序是服务端 /api/accelerator/presets 测速排序后下发的，
-// 客户端 doFetchAccelPool() 只做去重 + 保序落盘，不测速、不排序、不随机。
-// ================================================================
 async function loadAccelPool() {
     var listEl = document.getElementById('accelPoolList');
     var countEl = document.getElementById('accelPoolCount');
@@ -290,9 +298,7 @@ async function refreshAccelPool() {
 }
 window.refreshAccelPool = refreshAccelPool;
 
-// ================================================================
 // ★ 新增：问题反馈
-// ================================================================
 function openFeedback(e) {
     if (e) e.preventDefault();
     
@@ -325,9 +331,7 @@ function openFeedback(e) {
 }
 window.openFeedback = openFeedback;
 
-// ================================================================
 // 工具
-// ================================================================
 function escapeHtmlSafe(s) {
     if (s == null) return '';
     return String(s).replace(/&/g, '&amp;').replace(/</g, '&lt;')
@@ -339,12 +343,6 @@ function escapeAttrSafe(s) {
     return String(s).replace(/&/g, '&amp;').replace(/"/g, '&quot;')
         .replace(/</g, '&lt;').replace(/>/g, '&gt;');
 }
-// ================================================================
-// ★ v2.11.1 新增：缓存管理（设置 → 系统）
-// 显示图标缓存数、预览图缓存数、其他缓存数、应用缓存(tpk)；
-// 提供 FPK 应用缓存(tpk) 的导出按钮和清空按钮。
-// 图标/预览图等落盘缓存 30 天后由后端自动清除。
-// ================================================================
 
 function _fmtSize(bytes) {
     if (!bytes || bytes <= 0) return '0 B';
@@ -416,13 +414,6 @@ function exportAppCache() {
 }
 window.exportAppCache = exportAppCache;
 
-// ================================================================
-// ★ v2.11.2 新增：图片缓存预热
-//
-// 列表加载时前端会自动触一次；这里给一个手动入口 + 进度显示。
-// 预热会把当前所有应用的图标、预览图、轮播图批量拉进
-// 本机 appdata/fn-appstores-client/{icons,previews}，之后 30 天不再回源。
-// ================================================================
 async function loadPrefetchStatus() {
     var el = document.getElementById('prefetchStatus');
     if (!el) return;

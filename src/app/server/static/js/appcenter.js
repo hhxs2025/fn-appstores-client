@@ -1,12 +1,4 @@
-// ================================================================
 // FN软仓 - 飞牛官方应用中心底层 API 封装 (App Center API)
-// ★ v2.11.1 变更：
-//   1. 安装卷不再硬编码 vol1，自动探测可用存储空间（修复 ARM 机顶盒/
-//      多存储空间用户安装失败）；
-//   2. 遇到 10236"已安装"/10370"没有可用的更新"时，自动识别幽灵安装
-//      记录：先卸载（保留 @appdata 用户数据）再全新安装，修复
-//      "提示已安装但实际未安装成功"的更新失败问题。
-// ================================================================
 
 const AC_BASE = '/app-center/v1';
 
@@ -69,7 +61,6 @@ function acThrowIfError(result) {
     const code = acCode(result);
     if (code && !(result && result.data)) {
         const rawMsg = acMessage(result) || `app-center code ${code}`;
-        // ★ v2.11.5：提交阶段就把端口冲突翻成明确中文，避免只显示错误码/英文原文
         const err = new Error(isPortConflictError(rawMsg) ? portConflictMessage(rawMsg) : rawMsg);
         err.code = code;
         throw err;
@@ -77,9 +68,6 @@ function acThrowIfError(result) {
     return result;
 }
 
-// ★ v2.11.5u：业务错误码检查（此前 uninstall 链路完全没做，导致官方卸载
-// 返回 code≠0 却被当成成功继续走，拿不到 taskId 就笼统报"任务未就绪"，
-// 真实错误码/原文被吞掉）。凡是 code 非 0 一律视为失败，并把原文带出来。
 function acBizError(result, fallbackMsg) {
     const code = acCode(result);
     if (code && code !== 0) {
@@ -91,16 +79,21 @@ function acBizError(result, fallbackMsg) {
     return null;
 }
 
-// ================================================================
-// ★ v2.11.5：端口占用统一识别 + 中文提示。
-// 飞牛 docker 应用端口被占用时，各阶段报错文案不一致：
-//   - install/task 提交阶段：可能只回错误码（16005 等）或英文 dockerd 原文；
-//   - install/status 轮询：st=3 的 message/outputText 含 "port is already allocated"；
-//   - 甚至 st=2「任务完成」但 outputText 里藏着容器启动失败的端口错误（假成功）。
-// 旧版只在 status 失败分支给了一句提示，提交阶段与统一 catch 都没有 →
-// 用户看到英文原文或纯数字错误码，表现为「无法启动且没有任何提示」。
-// 这里统一识别，并在 install 的三个阶段都给出明确、可操作的中文指引。
-// ================================================================
+// ★ 签名确认：飞牛 1.2.1202 起 install/task 需在 systemParameters 带
+// signatureConfirmation=<install/info 返回的 packageVerification.fingerprint>，
+// 否则返回 10900。安装时自动带上指纹，不再弹确认窗。
+let _acSigFingerprint = '';
+function acExtractSignature(infoData) {
+    _acSigFingerprint = '';
+    if (!infoData || typeof infoData !== 'object') return '';
+    const pv = infoData.packageVerification;
+    if (!pv || typeof pv !== 'object') return '';
+    if (typeof pv.fingerprint === 'string') {
+        _acSigFingerprint = pv.fingerprint.trim();
+    }
+    return _acSigFingerprint;
+}
+
 function isPortConflictError(msg) {
     const m = String(msg || '').toLowerCase();
     if (m.indexOf('port is already allocated') !== -1) return true;
@@ -135,10 +128,6 @@ function portConflictMessage(msg) {
     return '端口被占用' + tail + '，容器无法启动。请在应用详情点「配置修复」，或重新安装时在向导里把端口改成未被使用的数值后重试。';
 }
 
-// ★ v2.11.2：wizard 字段本地缓存。首次/重装弹向导填写后按 appName 存一份，
-// 覆盖安装时若 install/info 因"已安装"拿不到 wizardInfo，用它兜底，避免
-// install/task 报 "wizard required field xxx not found"。仅存向导里用户填的
-// 配置值（端口、管理员密码等），不含安装包本身，体积可忽略。
 const WIZARD_CACHE_KEY = 'fnsoft_wizard_fields';
 function saveWizardFields(appName, data) {
     try {
@@ -156,13 +145,6 @@ function loadWizardFields(appName) {
         return null;
     }
 }
-// ★ v2.11.4：清除某应用的向导字段缓存。
-// 卸载即代表旧配置（端口、密码等）作废：不清缓存的话，重装时若 install/info
-// 拿不到 wizardInfo，会复用缓存里的旧端口 —— 若端口已被其他服务占用，
-// install/task 会在 dockerd "failed to set up container networking: driver
-// failed programming external connectivity ... port is already allocated"
-// 处失败，这正是"客户端卸载后重装报错、应用中心却能装"的主因之一
-//（应用中心每次都让用户现场填端口，客户端却复用了旧值）。
 function clearWizardFields(appName) {
     try {
         const all = JSON.parse(localStorage.getItem(WIZARD_CACHE_KEY) || '{}') || {};
@@ -225,11 +207,6 @@ function compareVersions(v1, v2) {
     return 0;
 }
 
-// ================================================================
-// ★ v2.11.1 新增：解析可用的安装卷
-// 优先级：install/info 或 update/info 返回的 volumeID >
-//         本客户端后端探测到的存储空间列表 > 兜底 1
-// ================================================================
 let _volumesCache = null;
 async function fetchAvailableVolumes() {
     if (_volumesCache) return _volumesCache;
@@ -250,8 +227,6 @@ async function fetchAvailableVolumes() {
     return _volumesCache;
 }
 
-// ★ v2.11.2 修正：飞牛 app/installed 返回的字段名是 installedVolumeID，
-// update 时优先装回原卷，避免跨卷更新导致体积翻倍或直接失败。
 async function resolveInstallVolume(installInfoData, appName, isUpdate) {
     const info = installInfoData || {};
     const infoVol = Number(info.volumeID || info.volumeId || info.installedVolumeID) || 0;
@@ -279,19 +254,6 @@ async function resolveInstallVolume(installInfoData, appName, isUpdate) {
     return volInfo.volumes[0] || 1;
 }
 
-// ================================================================
-// ★ v2.11.1 新增：幽灵安装记录修复
-// 场景：飞牛数据库里存在该应用的安装记录（上次安装失败/文件丢失等残留），
-// 但实际文件并不完整。此时 install/task 报 10236"已安装"、update/task 报
-// 10370"没有可用的更新"，怎么装都装不上。
-// 处理：先走官方卸载（deleteData:false，@appdata 用户数据保留），卸载完成
-// 后再发起全新安装。
-// ================================================================
-// ★ v2.11.7：按抓包确认的飞牛真实卸载接口重写。
-//   GET  /app-center/v1/uninstall/info?appName=xxx&language=zh-CN  → 卸载向导/依赖检查
-//   POST /app-center/v1/uninstall/start  body:
-//        { appName, customParameters:[{key:'wizard_data_action', value:'keep'|'delete'}], language }
-//   此前凭推测写的 uninstall/task 根本不存在（404），现彻底纠正。
 async function uninstallWithProgress(appName, onProgress) {
     onProgress && onProgress({ msg: "检测到异常安装记录，正在清理（用户数据保留）...", progress: 60, stage: 'install' });
     // 安装回滚是静默清理，不弹向导：先取 info，按向导初值（一般 keep）组装参数
@@ -348,14 +310,6 @@ async function waitUntilUninstalled(appName, timeoutMs, onProgress, baseProgress
     return false;
 }
 
-// ================================================================
-// ★ v2.11.4 新增：可重试错误判定 + 自动重试外包装
-// 场景：安装任务在 dockerd 阶段报 "driver failed programming external
-// connectivity / port is already allocated"（端口冲突），或 install/task
-// 报 "wizard required field xxx not found"（向导字段缺失）。这类失败的
-// 共同根因是旧向导配置被复用 —— 处理：清向导缓存 → 官方卸载（@appdata
-// 用户数据保留）→ 重新走完整安装流程（向导会重新弹出，用户可改端口）。
-// ================================================================
 function isRetriableInstallErr(err) {
     const msg = String((err && err.message) || '').toLowerCase();
     if (msg.indexOf('wizard required') !== -1) return true;
@@ -445,6 +399,7 @@ async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
         }
         const infoResult = await appCenterFetch(infoUrl);
         installInfoData = acData(infoResult);
+        acExtractSignature(installInfoData);
     } catch (e) {
         if (acCode(e) !== 10236) {
             throw e;
@@ -459,16 +414,6 @@ async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
         (Array.isArray(wizardInfo.steps) && wizardInfo.steps.length > 0)
     );
 
-    // ★ v2.11.2 修复：覆盖安装（同版本重装，isOverwrite=true）也必须带上 wizard 字段。
-    // 旧逻辑只在"全新安装"时弹向导，重装时跳过 → customParameters 为空 → 飞牛 install/task
-    // 报 "wizard required field xxx not found"（如无忧客服通的 wizard_admin_password）。
-    // 典型触发链：首次装大镜像卡在 98% → 用户关闭客户端 → 重开后再装 → 系统判定已安装 →
-    // 走覆盖安装 → 旧逻辑跳过向导 → 报错。
-    // 双保险：
-    //   1) 能拿到 wizardInfo 时，覆盖安装也弹向导重新收集（去掉旧的 !isOverwrite）；
-    //   2) 覆盖安装时 install/info 可能因"已安装"返回 10236 而拿不到 wizardInfo，此时
-    //      向导弹不出，改为复用首次安装时缓存的 wizard 字段（见 saveWizardFields/loadWizardFields）。
-    // isUpdate 保持不弹（更新沿用飞牛系统侧旧配置，弹了反而多余）。
     if (hasWizard && !isUpdate) {
         const items = wizardInfo.wizardContent || wizardInfo.steps || [];
         wizardData = await onWizard(appName, version, items);
@@ -486,7 +431,6 @@ async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
 
     onProgress({ msg: isUpdate ? "正在更新..." : "正在安装...", progress: 60, stage: 'install' });
 
-    // ★ v2.11.1：安装卷动态解析，不再硬编码 vol1
     const volumeID = await resolveInstallVolume(installInfoData, appName, isUpdate);
     const systemParameters = {
         agreedToProtocol: true,
@@ -494,6 +438,10 @@ async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
         dataVolumeId: volumeID,
         immediateStart: true
     };
+    // 签名确认：install/task 提交时带上 install/info 返回的指纹
+    if (_acSigFingerprint) {
+        systemParameters.signatureConfirmation = _acSigFingerprint;
+    }
 
     let installResult;
     const makeCustom = () => {
@@ -503,8 +451,6 @@ async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
         return undefined;
     };
 
-    // ★ v2.11.1：幽灵记录判定 —— 10236(已安装)/10370(没有可用的更新) 且实际
-    // 安装并未成功时，卸载后重装
     const isGhostRecordErr = (e) => {
         const code = acCode(e);
         if (code === 10236 || code === 10370) return true;
@@ -574,11 +520,6 @@ async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
     let currentProgress = 60;
     const installStartAt = Date.now();
 
-    // ★ 安装耗时提示（v2.11.2）：飞牛底层在部署阶段 install/status 可能长时间停留在
-    // 中间态（无进度推进），旧文案固定且进度爬到 98% 即停，弹窗看起来像"卡死"，
-    // 容易被误判为失败而手动干预导致真正失败。改为按等待时长切换分阶段文案 + 已用时。
-    // 文案按应用类型分流：Docker 应用提"镜像/容器"，native 应用只用中性的"组件/环境"，
-    // 避免给非容器应用显示错误的"拉取镜像"提示。类型由调用方 apps.js 依据 app.type/tags 判定后传入。
     const DOCKER_STAGES = [
         { at: 20,  msg: isUpdate ? "正在拉取镜像并重建容器（可能需要几分钟），请勿关闭页面..." : "正在拉取 Docker 镜像、创建容器（首次安装较慢），请勿关闭页面..." },
         { at: 60,  msg: isUpdate ? "正在重建容器并恢复数据，首次更新耗时较长，请耐心等待..." : "正在初始化容器与应用环境，首次启动耗时较长，请耐心等待..." },
@@ -631,9 +572,6 @@ async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
             const st = statusData.status;
 
             if (st === 2) {
-                // ★ v2.11.5：飞牛偶发「任务完成但容器实际没起来」，outputText 里
-                // 藏着端口冲突等启动失败信息。若命中端口占用，按失败处理并给出明确提示，
-                // 避免显示「安装成功」却无法启动、用户毫无头绪。
                 var doneMsg = acMessage(statusResult) || '';
                 if (isPortConflictError(doneMsg)) {
                     clearInterval(fakeTimer);
@@ -646,7 +584,6 @@ async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
             } else if (st === 3) {
                 clearInterval(fakeTimer);
                 var fullErr = acMessage(statusResult) || JSON.stringify(statusResult) || '安装失败，请查看系统日志';
-                // ★ v2.11.5：统一端口冲突识别 + 中文指引（提交/轮询/假成功三处口径一致）
                 if (isPortConflictError(fullErr)) {
                     fullErr = portConflictMessage(fullErr);
                 }
@@ -666,13 +603,6 @@ async function _runOfficialInstallOnce(appId, fpkPath, options = {}) {
     }
 }
 
-// ★ v2.11.7：官方卸载流程（按抓包确认的真实接口）
-//   1) GET uninstall/info  → 拿 hasWizard / wizardContent / constraint；
-//   2) 若有向导：把 wizardContent 交给 onWizard 回调渲染（apps.js 复用 showOfficialWizard），
-//      拿到用户选择；若无向导：用 info 里的初值或空参数；
-//   3) POST uninstall/start，body = { appName, customParameters:[{key,value}], language }；
-//   4) 轮询 app/installed 确认应用消失。
-//   失败时由调用方（apps.js）决定是否走后端 CLI 兜底。
 async function runOfficialUninstallFlow(appId, options = {}) {
     const onProgress = options.onProgress;
     const onWizard = options.onWizard;   // (appName, version, wizardContent) => Promise<obj|null>
@@ -731,10 +661,10 @@ async function runOfficialUninstallFlow(appId, options = {}) {
         const startErr = acBizError(startRes, '卸载任务提交失败');
         if (startErr) throw startErr;
 
-        // 4) 确认卸载完成
+        // 4) 确认卸载完成：先停表，避免平滑定时器覆盖已推进的进度
+        done = true; clearInterval(smoothTimer);
         onProgress && onProgress({ msg: "正在卸载应用，请稍候...", progress: 70, stage: 'install' });
         const removed = await waitUntilUninstalled(appId, 120000, onProgress, 70);
-        done = true; clearInterval(smoothTimer);
         clearInstalledAppsCache();
         if (typeof clearWizardFields === 'function') clearWizardFields(appId);
         onProgress && onProgress({ msg: "卸载完成", progress: 100, done: true, stage: 'install' });
