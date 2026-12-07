@@ -317,11 +317,21 @@ function openDetail(appId) {
     var changelogSection = document.getElementById('detailChangelogSection');
     var changelogEl = document.getElementById('detailChangelog');
     if (changelogEl && changelogSection) {
-        var rawText = (app.desc || '').replace(/<[^>]+>/g, '').trim();
-        var lines = rawText.split(/\n+/).map(function (s) { return s.trim(); }).filter(function (s) { return s; });
-        if (lines.length >= 2) {
+        // 只使用服务端独立的 changelog 字段；没有则留空，不截取 desc
+        var rawChangelog = app.changelog || '';
+        var textOnly = String(rawChangelog)
+            .replace(/<br\s*\/?>/gi, '\n')
+            .replace(/<\/p>/gi, '\n')
+            .replace(/<[^>]+>/g, '')
+            .replace(/&nbsp;/g, ' ')
+            .trim();
+        // 去掉原有行首序号，避免再包一层 <ol> 产生双重序号
+        var lines = textOnly.split(/\n+/).map(function (s) {
+            return s.trim().replace(/^\s*[\d一二三四五六七八九十]+[\.、]\s*/, '');
+        }).filter(function (s) { return s; });
+        if (lines.length >= 1) {
             var html = '<ol class="changelog-list">';
-            lines.forEach(function (line) { html += '<li>' + line + '</li>'; });
+            lines.forEach(function (line) { html += '<li>' + escapeHtmlSafe(line) + '</li>'; });
             html += '</ol>';
             changelogEl.innerHTML = html;
             changelogSection.style.display = '';

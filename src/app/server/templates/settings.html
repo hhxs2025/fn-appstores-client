@@ -111,6 +111,12 @@
     .update-modal-btn:hover { background: var(--hover-bg); color: var(--text-primary); }
     .update-modal-btn.primary { background: #2563ea; border-color: #2563ea; color: #fff; }
     .update-modal-btn.primary:hover { opacity: .9; }
+    .update-modal-btn.primary:disabled { opacity: .6; cursor: not-allowed; }
+
+    .update-progress-wrap { padding: 0 18px; display: none; }
+    .update-progress-bar-bg { height: 6px; background: var(--border); border-radius: 3px; overflow: hidden; }
+    .update-progress-bar { height: 100%; width: 0%; background: #2563ea; transition: width .3s; }
+    .update-progress-text { font-size: 12px; color: var(--text-secondary); margin-top: 6px; }
 
     .settings-card .row.follow-hint {
         padding-top: 2px;
@@ -548,10 +554,15 @@
             <div class="update-modal-version" id="updateModalVersion"></div>
             <div class="update-modal-label">更新内容</div>
             <div class="update-modal-notes" id="updateModalNotes">暂无更新说明</div>
+            <div class="update-progress-wrap" id="updateModalProgressWrap">
+                <div class="update-progress-bar-bg"><div class="update-progress-bar" id="updateModalProgressBar"></div></div>
+                <div class="update-progress-text" id="updateModalProgressText"></div>
+            </div>
         </div>
         <div class="update-modal-foot">
-            <button class="update-modal-btn" onclick="closeUpdateModal()">稍后再说</button>
-            <button class="update-modal-btn primary" id="updateModalDownloadBtn" onclick="confirmUpdateDownload()">下载新版</button>
+            <button class="update-modal-btn" id="updateModalCloseBtn" onclick="closeUpdateModal()">稍后再说</button>
+            <button class="update-modal-btn primary" id="updateModalInstallBtn" onclick="startSelfUpdate()">立即更新</button>
+            <button class="update-modal-btn primary" id="updateModalDownloadBtn" onclick="confirmUpdateDownload()">仅下载 FPK</button>
         </div>
     </div>
 </div>

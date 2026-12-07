@@ -153,9 +153,9 @@ document.addEventListener('DOMContentLoaded', async function () {
         if (typeof window.__cleanupWebSocket === 'function') {
             window.__cleanupWebSocket();
         }
-        if (refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
-        if (installTimeoutTimer) { clearTimeout(installTimeoutTimer); installTimeoutTimer = null; }
-        if (_wizardPollTimer) { clearInterval(_wizardPollTimer); _wizardPollTimer = null; }
+        if (typeof refreshTimer !== 'undefined' && refreshTimer) { clearInterval(refreshTimer); refreshTimer = null; }
+        if (typeof installTimeoutTimer !== 'undefined' && installTimeoutTimer) { clearTimeout(installTimeoutTimer); installTimeoutTimer = null; }
+        if (typeof _wizardPollTimer !== 'undefined' && _wizardPollTimer) { clearInterval(_wizardPollTimer); _wizardPollTimer = null; }
     });
 
     document.addEventListener('visibilitychange', function () {

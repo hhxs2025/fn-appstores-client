@@ -15,6 +15,7 @@ async function checkClientUpdate() {
         var data = await resp.json();
         if (data.has_update) {
             _latestUpdate = data;
+            _selfUpdateOriginalVersion = data.current_version || '';
             status.textContent = '发现新版本 ' + data.version;
             btn.disabled = false;
             btn.textContent = '查看更新';
@@ -48,10 +49,14 @@ function openUpdateModal(data) {
     if (!modal) return;
     var versionEl = document.getElementById('updateModalVersion');
     var notesEl = document.getElementById('updateModalNotes');
+    var wrap = document.getElementById('updateModalProgressWrap');
     if (versionEl) versionEl.textContent = 'v' + (data.version || '');
     // 优先显示独立的 changelog；服务端尚未提供时回退到后端生成的 release_notes
     var notes = data.changelog || data.release_notes;
     if (notesEl) notesEl.textContent = updateNotesToText(notes) || '暂无更新说明';
+    if (wrap) wrap.style.display = 'none';
+    setUpdateModalButtons('choose');
+    hideUpdateModalProgress();
     modal.classList.add('active');
 }
 window.openUpdateModal = openUpdateModal;
@@ -82,6 +87,201 @@ function confirmUpdateDownload() {
     localStorage.setItem('fnsoft_downloaded_version', data.version);
 }
 window.confirmUpdateDownload = confirmUpdateDownload;
+
+// ===== 客户端一键自更新（2.11.9） =====
+// 关键约束：
+// 1. 不卸载自己，而是走飞牛官方 update/task 保留数据更新通道；
+// 2. 安装完成后实探 /api/health，确认版本号已刷新；
+// 3. 失败时回退到「仅下载 FPK」手动安装。
+var _selfUpdateOriginalVersion = '';
+var _selfUpdateTargetVersion = '';
+
+function setUpdateModalProgress(percent, msg) {
+    var bar = document.getElementById('updateModalProgressBar');
+    var txt = document.getElementById('updateModalProgressText');
+    if (bar) {
+        bar.style.width = (Math.min(100, Math.max(0, percent)) || 0) + '%';
+        bar.style.display = '';
+    }
+    if (txt) {
+        txt.textContent = msg || '';
+        txt.style.display = '';
+    }
+}
+
+function setUpdateModalButtons(mode) {
+    // mode: 'choose' | 'progress' | 'done' | 'error'
+    var installBtn = document.getElementById('updateModalInstallBtn');
+    var downloadBtn = document.getElementById('updateModalDownloadBtn');
+    var closeBtn = document.getElementById('updateModalCloseBtn');
+    if (!installBtn || !downloadBtn || !closeBtn) return;
+    if (mode === 'choose') {
+        installBtn.style.display = '';
+        installBtn.disabled = false;
+        installBtn.textContent = '立即更新';
+        downloadBtn.style.display = '';
+        downloadBtn.disabled = false;
+        downloadBtn.textContent = '仅下载 FPK';
+        closeBtn.textContent = '稍后再说';
+    } else if (mode === 'progress') {
+        installBtn.style.display = '';
+        installBtn.disabled = true;
+        installBtn.textContent = '更新中...';
+        downloadBtn.style.display = 'none';
+        closeBtn.textContent = '关闭';
+    } else if (mode === 'done') {
+        installBtn.style.display = '';
+        installBtn.disabled = true;
+        installBtn.textContent = '更新完成';
+        downloadBtn.style.display = 'none';
+        closeBtn.textContent = '关闭';
+    } else if (mode === 'error') {
+        installBtn.style.display = '';
+        installBtn.disabled = false;
+        installBtn.textContent = '重试';
+        downloadBtn.style.display = '';
+        downloadBtn.disabled = false;
+        downloadBtn.textContent = '仅下载 FPK';
+        closeBtn.textContent = '关闭';
+    }
+}
+
+function hideUpdateModalProgress() {
+    var bar = document.getElementById('updateModalProgressBar');
+    var txt = document.getElementById('updateModalProgressText');
+    var wrap = document.getElementById('updateModalProgressWrap');
+    if (bar) bar.style.display = 'none';
+    if (txt) txt.style.display = 'none';
+    if (wrap) wrap.style.display = 'none';
+}
+
+async function startSelfUpdate() {
+    var data = _latestUpdate;
+    if (!data || !data.version) return;
+
+    _selfUpdateOriginalVersion = _selfUpdateOriginalVersion || data.current_version || '';
+    _selfUpdateTargetVersion = data.version;
+
+    setUpdateModalButtons('progress');
+    setUpdateModalProgress(5, '正在准备更新包...');
+
+    var prepareResp, prepare;
+    try {
+        prepareResp = await fetch(API_BASE + '/api/self-update/prepare', { method: 'POST' });
+        prepare = await prepareResp.json();
+    } catch (e) {
+        setUpdateModalProgress(0, '准备失败：' + e.message);
+        setUpdateModalButtons('error');
+        showToast('准备更新失败：' + e.message, 'error');
+        return;
+    }
+
+    if (!prepare.success) {
+        var msg = prepare.message || '准备更新包失败';
+        setUpdateModalProgress(0, msg);
+        setUpdateModalButtons('error');
+        showToast(msg, 'error');
+        return;
+    }
+
+    var fpkPath = prepare.fpk_path;
+    if (!fpkPath) {
+        setUpdateModalProgress(0, '服务端未返回更新包路径');
+        setUpdateModalButtons('error');
+        showToast('服务端未返回更新包路径', 'error');
+        return;
+    }
+
+    setUpdateModalProgress(15, '更新包已就绪，开始走官方保留数据更新通道...');
+
+    try {
+        await runOfficialInstallFlow('fn-appstores-client', fpkPath, {
+            baseProgress: 20,
+            maxProgress: 90,
+            isDocker: false,
+            onProgress: function (p) {
+                setUpdateModalProgress(
+                    typeof p.progress === 'number' ? p.progress : 50,
+                    p.msg || '正在更新...'
+                );
+            },
+            onWizard: function () {
+                // 自更新不应弹向导；如有向导参数，按默认空值处理
+                return Promise.resolve(null);
+            }
+        });
+    } catch (e) {
+        var errMsg = e && e.message ? e.message : String(e);
+        setUpdateModalProgress(0, '官方更新通道失败：' + errMsg);
+        setUpdateModalButtons('error');
+        showToast('自更新失败：' + errMsg, 'error');
+        return;
+    }
+
+    setUpdateModalProgress(92, '安装完成，等待服务重启并确认版本号...');
+    var confirmed = await suWaitVersionOnline(_selfUpdateTargetVersion, 5 * 60 * 1000);
+    if (confirmed) {
+        setUpdateModalProgress(100, '已更新到 v' + _selfUpdateTargetVersion);
+        setUpdateModalButtons('done');
+        var status = document.getElementById('updateStatus');
+        var btn = document.getElementById('checkUpdateBtn');
+        if (status) {
+            status.textContent = '已是最新版本 (v' + _selfUpdateTargetVersion + ')';
+            status.style.color = '';
+        }
+        if (btn) {
+            btn.textContent = '已是最新';
+            btn.disabled = true;
+            btn.onclick = function () { checkClientUpdate(); };
+        }
+        localStorage.removeItem('fnsoft_downloaded_version');
+        // 刷新页面顶部版本号显示
+        var verEl = document.getElementById('appVersion');
+        if (verEl) {
+            var m = verEl.textContent.match(/(\d+\.\d+\.\d+)/);
+            if (m) {
+                verEl.textContent = verEl.textContent.replace(m[1], _selfUpdateTargetVersion);
+            }
+        }
+        var settingsVer = document.getElementById('settingsVersion');
+        if (settingsVer) settingsVer.textContent = 'v' + _selfUpdateTargetVersion;
+        showToast('FN软仓已更新到 v' + _selfUpdateTargetVersion, 'success');
+    } else {
+        setUpdateModalProgress(95, '服务尚未恢复或版本未刷新，请稍后刷新页面查看');
+        setUpdateModalButtons('error');
+        showToast('更新完成，但版本确认未通过，请稍后手动检查', 'warning');
+    }
+}
+window.startSelfUpdate = startSelfUpdate;
+
+async function suWaitVersionOnline(targetVersion, timeoutMs) {
+    var deadline = Date.now() + (timeoutMs || 5 * 60 * 1000);
+    var originalVersion = _selfUpdateOriginalVersion;
+    var consecutiveOld = 0;
+    while (Date.now() < deadline) {
+        try {
+            var resp = await fetch(API_BASE + '/api/health', { cache: 'no-store' });
+            var data = await resp.json();
+            if (data && data.success && data.version) {
+                if (data.version === targetVersion) {
+                    consecutiveOld = 0;
+                    return true;
+                }
+                if (originalVersion && data.version === originalVersion) {
+                    consecutiveOld++;
+                    // 连续多次旧版本：可能服务没完全重启或旧二进制仍在跑，继续等
+                    if (consecutiveOld >= 5) {
+                        // 重置计数，避免卡死；外层循环继续
+                        consecutiveOld = 0;
+                    }
+                }
+            }
+        } catch (_) {}
+        await new Promise(function (r) { setTimeout(r, 2000); });
+    }
+    return false;
+}
+window.suWaitVersionOnline = suWaitVersionOnline;
 
 function reDownload() {
     localStorage.removeItem('fnsoft_downloaded_version');
